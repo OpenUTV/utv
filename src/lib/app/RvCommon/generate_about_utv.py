@@ -205,6 +205,11 @@ def get_dependencies_info(versions, app_name, platform=""):
         ),
         ("nanobind", resolve_version(["nanobind"], default="Installed"), "BSD 3-Clause"),
         (
+            "nlohmann/json",
+            resolve_version(["nlohmann/json", "nlohmann_json"], "nlohmann_json", "nlohmann-json"),
+            "MIT License",
+        ),
+        (
             "OpenJPEG",
             resolve_version(["OpenJPEG", "openjpeg"], "libopenjp2", "openjpeg"),
             "BSD 2-Clause",

@@ -112,6 +112,7 @@ INCLUDE(red.cmake)
 INCLUDE(spdlog)
 INCLUDE(aja.cmake)
 INCLUDE(prores.cmake)
+INCLUDE(nlohmann_json.cmake)
 
 LIST(REMOVE_DUPLICATES RV_DEPS_LIST)
 SET(RV_DEPS_LIST
@@ -167,3 +168,4 @@ MESSAGE(STATUS "Linking WebP:         ${RV_DEPS_WEBP_VERSION}")
 MESSAGE(STATUS "Linking Yaml-CPP:     ${yaml-cpp_VERSION}")
 MESSAGE(STATUS "Linking zlib:         ${RV_DEPS_ZLIB_VERSION}")
 MESSAGE(STATUS "Linking spdlog:       ${RV_DEPS_SPDLOG_VERSION}")
+MESSAGE(STATUS "Linking nlohmann/json: ${RV_DEPS_NLOHMANN_JSON_VERSION}")
