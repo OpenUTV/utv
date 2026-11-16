@@ -978,12 +978,62 @@ namespace TwkMovie
             bool isRGB = (desc->flags & AV_PIX_FMT_FLAG_RGB);
             AVPixelFormat best = AV_PIX_FMT_NONE;
 
-            // Planar YUV+
-            if (isPlanar && !isRGB)
+            //
+            // Packed (interleaved) YUV. With FFmpeg 8, the rawvideo decoder
+            // outputs these for uncompressed QuickTime YUV: uyvy422 ('2vuy'),
+            // yuyv422 ('yuvs'), vyu444 ('v308'), uyva ('v408') and v30xle
+            // ('v410'). Hardware frames downloaded from D3D11VA or VAAPI can
+            // also be packed: y210/y212 (4:2:2), xv30/xv36 and vuyx/vuya
+            // (4:4:4).
+            //
+            // Packed YUV is mapped to the planar YUV format with the same
+            // subsampling, at every bit depth, rather than converted to RGB
+            // here. The RGB route goes through sws_scale() with its default
+            // BT.601 coefficients and ignores the stream's color tags, so a
+            // BT.709 file decodes with the wrong matrix. As planar YUV it
+            // reaches our own YUV->RGB path, which uses the conversion
+            // recorded from the stream.
+            //
+            // Excludes gray, palette, Bayer, hardware and XYZ formats, which
+            // also lack the RGB and planar flags but are not YUV.
+            //
+            const bool isPackedYUV = !isPlanar && !isRGB && desc->nb_components >= 3
+                                     && (desc->flags & (AV_PIX_FMT_FLAG_PAL | AV_PIX_FMT_FLAG_BAYER | AV_PIX_FMT_FLAG_HWACCEL)) == 0
+                                     && native != AV_PIX_FMT_XYZ12LE && native != AV_PIX_FMT_XYZ12BE;
+
+            // Planar YUV+, and packed YUV mapped to its planar equivalent
+            if ((isPlanar && !isRGB) || isPackedYUV)
             {
-                if (bitSize == 8)
+                int log2w = 0;
+                int log2h = 0;
+                av_pix_fmt_get_chroma_sub_sample(native, &log2w, &log2h);
+
+                if (bitSize == 8 && !isPackedYUV)
                 {
                     best = native;
+                }
+                else if (bitSize == 8)
+                {
+                    // 8-bit packed YUV, e.g. '2vuy', 'yuvs', 'v308', 'v408',
+                    // vuyx. Deeper packed formats such as 'v410' and y210
+                    // take the bitSize > 8 branch below.
+                    if (log2w == 0 && log2h == 0)
+                    {
+                        best = (hasAlpha) ? AV_PIX_FMT_YUVA444P : AV_PIX_FMT_YUV444P;
+                    }
+                    else if (log2w == 1 && log2h == 0)
+                    {
+                        best = (hasAlpha) ? AV_PIX_FMT_YUVA422P : AV_PIX_FMT_YUV422P;
+                    }
+                    else if (log2w == 1 && log2h == 1)
+                    {
+                        best = (hasAlpha) ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
+                    }
+                    else if (log2w == 2 && log2h == 0 && !hasAlpha)
+                    {
+                        best = AV_PIX_FMT_YUV411P;
+                    }
+                    // Otherwise leave best as NONE and fall back to RGB below
                 }
                 else if (bitSize < 8)
                 {
@@ -991,8 +1041,6 @@ namespace TwkMovie
                 }
                 else if (bitSize > 8)
                 {
-                    int log2w, log2h;
-                    av_pix_fmt_get_chroma_sub_sample(native, &log2w, &log2h);
                     int usampling = int(pow(2.0f, log2w));
                     int vsampling = int(pow(2.0f, log2h));
                     // 4:2:0 gives 1 here, the same as 4:1:1, so it has to be picked out.
@@ -1013,7 +1061,8 @@ namespace TwkMovie
                     }
                 }
             }
-            else // Everything else
+
+            if (best == AV_PIX_FMT_NONE) // Everything else
             {
                 best = (hasAlpha) ? ((bitSize > 8) ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_RGBA)
                                   : ((bitSize > 8) ? AV_PIX_FMT_RGB48 : AV_PIX_FMT_RGB24);
