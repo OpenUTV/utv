@@ -67,6 +67,10 @@ namespace Rv
     public slots:
         void eventProcessingTimeout();
 
+    private slots:
+        //  Takes the sync sample requested by paintGL() once the top-level window has swapped.
+        void onFrameSwapped();
+
     protected:
         void initializeGL();
         void resizeGL(int w, int h);
@@ -95,6 +99,7 @@ namespace Rv
         int m_alpha;
         bool m_postFirstNonEmptyRender;
         bool m_stopProcessingEvents;
+        bool m_syncSamplePending{false};
         void* m_syncThreadData;
         QOpenGLContext* m_sharedContext;
     };

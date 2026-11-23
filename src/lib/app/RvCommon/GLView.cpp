@@ -154,6 +154,10 @@ namespace Rv
 
         m_eventProcessingTimer.setSingleShot(true);
         connect(&m_eventProcessingTimer, SIGNAL(timeout()), this, SLOT(eventProcessingTimeout()));
+
+        //  QOpenGLWidget renders into an FBO that the top-level window composites and swaps after paintGL()
+        //  returns. frameSwapped is emitted once that swap has returned, so the sync sample is taken there.
+        connect(this, &QOpenGLWidget::frameSwapped, this, &GLView::onFrameSwapped);
     }
 
     GLView::~GLView()
@@ -172,6 +176,28 @@ namespace Rv
     }
 
     void GLView::stopProcessingEvents() { m_stopProcessingEvents = true; }
+
+    void GLView::onFrameSwapped()
+    {
+        //  frameSwapped is emitted for every composition of the top-level window, including ones caused by
+        //  other widgets repainting. Only take a sync sample for a composition that follows a paintGL().
+        if (!m_syncSamplePending)
+        {
+            return;
+        }
+
+        m_syncSamplePending = false;
+
+        if (m_stopProcessingEvents || m_doc == nullptr)
+        {
+            return;
+        }
+
+        if (IPCore::Session* session = m_doc->session())
+        {
+            session->addSyncSample();
+        }
+    }
 
     QSize GLView::sizeHint() const { return m_csize; }
 
@@ -548,7 +574,9 @@ namespace Rv
             }
         }
 
-        session->addSyncSample();
+        //  Sampling here would time the end of paintGL(), before the window has composited and swapped.
+        //  The sample is taken in onFrameSwapped(), after the frame was presented, like MetalView and VulkanView.
+        m_syncSamplePending = true;
 
         session->postRender();
 
