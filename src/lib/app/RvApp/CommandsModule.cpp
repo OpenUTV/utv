@@ -63,6 +63,7 @@
 #include <TwkApp/VideoModule.h>
 #include <TwkAudio/AudioFormats.h>
 #include <TwkDeploy/Deploy.h>
+#include <TwkFB/Exception.h>
 #include <TwkFB/IO.h>
 #include <TwkFB/Operations.h>
 #include <TwkGLF/GLFBO.h>
@@ -77,6 +78,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <fstream>
 #include <half.h>
 #include <iostream>
@@ -84,6 +86,7 @@
 #include <memory>
 #include <sstream>
 #include <stl_ext/string_algo.h>
+#include <string>
 #include <thread>
 
 TwkUtil::Timer theTimer;
@@ -133,6 +136,23 @@ namespace Rv
         e->setBackTrace(exc);
         throw exc;
     }
+
+    namespace
+    {
+        // Throws a Mu exception carrying the message as is, so Mu code can catch it with "catch (exception error)".
+        [[noreturn]] void throwMuException(Mu::Thread& thread, const std::string& message)
+        {
+            // Mu exception objects are garbage collected, so the raw new is not a leak.
+            // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+            auto* muException = new ExceptionType::Exception(TwkApp::muContext()->exceptionType());
+            muException->string() = message;
+            ProgramException programException(thread, muException);
+            thread.setException(muException);
+            muException->setBackTrace(programException);
+            // Thrown by name because the back trace above needs the exception object first.
+            throw programException; // NOLINT(misc-throw-by-value-catch-by-reference,cert-err09-cpp,cert-err61-cpp)
+        }
+    } // namespace
 
     static void throwBadProperty(Thread& thread, const Mu::Node& node, const Mu::String& name)
     {
@@ -468,42 +488,65 @@ namespace Rv
         // No-Op
     }
 
+    //
+    //  Writes one frame for the export commands. Writer failures are C++ exceptions that Mu cannot describe, so they
+    //  are rethrown as Mu exceptions carrying the reason, letting callers (e.g. rvui's Export menu) show it.
+    //
+
+    namespace
+    {
+        void writeExportedFrame(Mu::Thread& thread, const TwkFB::FrameBuffer* frameBuffer, const string& filename)
+        {
+            string errorMessage;
+
+            try
+            {
+                const TwkFB::FrameBufferIO::ConstFrameBufferVector frameBuffers(1, frameBuffer);
+                TwkFB::GenericIO::writeImages(frameBuffers, filename, TwkFB::FrameBufferIO::WriteRequest());
+                return;
+            }
+            catch (const TwkFB::UnsupportedException&)
+            {
+                errorMessage = "no image writer supports the \"." + extension(filename) + "\" format";
+            }
+            catch (const std::exception& writeException)
+            {
+                errorMessage = writeException.what();
+            }
+
+            if (errorMessage.empty())
+            {
+                errorMessage = "unknown error";
+            }
+
+            throwMuException(thread, "unable to write \"" + filename + "\": " + errorMessage);
+        }
+    } // namespace
+
     NODE_IMPLEMENTATION(exportCurrentSourceFrame, void)
     {
-        RvSession* s = RvSession::currentRvSession();
-        StringType::String* name = NODE_ARG_OBJECT(0, StringType::String);
-        const TwkFB::FrameBuffer* fb = s->currentFB();
-
-        const TwkFB::FrameBuffer* outfb = fb;
-
-        if (fb->dataType() >= TwkFB::FrameBuffer::PACKED_R10_G10_B10_X2)
-        {
-            outfb = convertToLinearRGB709(fb);
-        }
-
-        outfb = copyConvert(outfb, TwkFB::FrameBuffer::HALF);
+        const RvSession* session = RvSession::currentRvSession();
+        const StringType::String* name = NODE_ARG_OBJECT(0, StringType::String);
 
         if (!name)
             throwBadArgumentException(NODE_THIS, NODE_THREAD, "nil filename");
+
+        const TwkFB::FrameBuffer* sourceBuffer = session->currentFB();
+        std::unique_ptr<TwkFB::FrameBuffer> unpackedBuffer;
+
+        if (sourceBuffer->dataType() >= TwkFB::FrameBuffer::PACKED_R10_G10_B10_X2)
+        {
+            unpackedBuffer.reset(convertToLinearRGB709(sourceBuffer));
+        }
+
+        const std::unique_ptr<TwkFB::FrameBuffer> halfBuffer(
+            copyConvert(unpackedBuffer ? unpackedBuffer.get() : sourceBuffer, TwkFB::FrameBuffer::HALF));
 
         string filename = name->c_str();
         if (extension(filename) == "")
             filename += ".tif";
 
-        TwkFB::FrameBufferIO::WriteRequest request;
-        TwkFB::FrameBufferIO::ConstFrameBufferVector fbs(1);
-        fbs.front() = outfb;
-
-        try
-        {
-            TwkFB::GenericIO::writeImages(fbs, filename, request);
-        }
-        catch (...)
-        {
-            if (fb != outfb)
-                delete outfb;
-            throw;
-        }
+        writeExportedFrame(NODE_THREAD, halfBuffer.get(), filename);
     }
 
     NODE_IMPLEMENTATION(exportCurrentFrame, void)
@@ -555,10 +598,7 @@ namespace Rv
         // Restore original framebuffer.
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, qtDefaultFBO);
 
-        TwkFB::FrameBufferIO::WriteRequest request;
-        TwkFB::FrameBufferIO::ConstFrameBufferVector fbs(1);
-        fbs.front() = fb.get();
-        TwkFB::GenericIO::writeImages(fbs, filename, request);
+        writeExportedFrame(NODE_THREAD, fb.get(), filename);
     }
 
     NODE_IMPLEMENTATION(newImageSource, Pointer)
