@@ -238,3 +238,83 @@ The package publishing pipeline requires the following per-service repository se
 | `APPLE_API_KEY` | App Store Connect API Key (Base64) | Apple Notary Service API |
 | `APPLE_API_KEY_ID` | App Store Connect Key ID | Apple Notary Service API |
 | `APPLE_API_ISSUER` | App Store Connect Issuer UUID | Apple Notary Service API |
+
+---
+
+## 4. Porting OpenRV Upstream Commits
+
+UTV forked OpenRV at `24d2a67d` (24 Apr 2026) and has diverged a lot since. We still take OpenRV's fixes, but **selectively**: some commits cherry-pick cleanly, some need to be adapted to UTV's code, and many don't apply at all. Never merge or rebase onto `upstream/main` wholesale.
+
+### 4.1 Tracking
+
+- **Marker**: `.github/openrv-reviewed` holds the last OpenRV `main` commit we have triaged.
+- **Weekly watch**: `.github/workflows/openrv-upstream-watch.yml` lists the commits since the marker in one open issue ("OpenRV upstream: new commits to review"). It hides `build`/`ci`/`chore`/`docs`/`style`/`test` commits, and its "Already in UTV?" column only finds `cherry picked from commit` lines and SG ticket numbers. It does **not** find fixes UTV made in its own form, so the column being empty proves nothing.
+- **History**: #166 is the catch-up from the fork point and the model for how to triage. Later batches are triaged in the watch issue.
+- Upstream keeps moving after the issue is generated. Triage up to the current `upstream/main`, not the SHA in the issue.
+
+### 4.2 Fetching (git config gotchas)
+
+The maintainer's git config has `fetch.prunetags=true` and `push.followtags=true`, and the rolling `dev-build` tag moves, so a plain `git fetch origin` fails with "would clobber existing tag". Use:
+
+```bash
+git fetch origin '+refs/heads/*:refs/remotes/origin/*'
+git fetch --no-tags upstream main      # upstream = AcademySoftwareFoundation/OpenRV
+git push --no-follow-tags origin <branch>
+```
+
+Do the triage and trial cherry-picks in a separate worktree (`git worktree add --detach <dir> origin/main`) so the main checkout and its build folders aren't touched.
+
+### 4.3 Triage: One Verdict per Commit
+
+List every commit in the range, including the filtered ones (`git log --reverse --no-merges <marker>..upstream/main`), and give each one of these verdicts:
+
+| Verdict | Meaning | Evidence needed |
+| --- | --- | --- |
+| **Already in UTV** | Same patch, or UTV fixed the same bug its own way | The UTV commit or PR. Check `git patch-id`, the SG ticket (`git log origin/main -i --grep=SG-NNNNN`), and read the code |
+| **Port** | `cherry-pick -x` applies and is correct for UTV | It applies to `origin/main` and you read the change against UTV's code. "Applies cleanly" alone is not enough |
+| **Port with changes** | The bug exists in UTV but the code around it differs | What has to change, concretely |
+| **Not applicable** | The code, platform or feature doesn't exist in UTV, or UTV decided against it | Why (see 4.4) |
+| **Needs decision** | Policy, licensing, a new dependency, or testing on hardware we don't have | The decision needed, and who makes it |
+
+Rules of thumb:
+
+- **Read the diff against UTV's code, not just `git apply --check`.** A patch can apply and still be wrong for UTV, or fail to apply and still fix a real UTV bug. Example: OpenRV `b36b9640` applies cleanly but adds a second `VulkanView::event()` override, because UTV already forwards cursor shapes (#170). Another: `00457196` conflicts, and forcing it in would double the drag-zoom speed, because UTV already fixed high-DPI pointers its own way (#124).
+- **Reverts and re-lands**: triage the net effect. A commit followed by its revert counts as nothing. Port the final form once.
+- **Series**: keep upstream order and note dependencies. A follow-up that doesn't apply often needs an earlier commit we skipped.
+- **Prerequisites**: if a commit assumes an upstream refactor we didn't take, it's "Not applicable" or "Port with changes". It is never a reason to drag the refactor in without a decision.
+
+### 4.4 Where UTV Has Diverged
+
+Check these before you call something portable:
+
+- **Build system, CI, Conan, version bumps**: UTV has its own `build.sh`/`build.ps1`, Homebrew-linked macOS/Linux dependencies (1.5), OpenUTVDeps on Windows, and its own workflows. Upstream `build:`/`ci:` commits are normally not applicable. Still look at each one: a fix to shared CMake (e.g. `cmake/macros/`) can apply.
+- **Crash reporting**: UTV doesn't use Crashpad. Crashpad commits don't apply.
+- **Viewport**: UTV did **not** take OpenRV #1375 (`a8498fdd`, GLView hosting a `QOpenGLWindow`/`GLWindow`). Fixes to `GLWindow` don't apply as written. Check whether the same bug exists in UTV's `GLView` and fix it there if it does.
+- **Vulkan and Metal views**: UTV's Vulkan view is a port of an early revision of OpenRV #1319, with upstream hardening and UTV-only fixes merged in #168 and #170. Expect conflicts. Compare behaviour, not lines, and test on NVIDIA, AMD and Intel, on Linux (X11 and Wayland) and Windows.
+- **FFmpeg / MovieFFMpeg**: UTV has its own hardware decoding (VideoToolbox, D3D11VA/VAAPI/CUDA), a decoder cap (#167), NotchLC and pixel-format handling. Decode fixes often need adapting to UTV's paths.
+- **IOoiio**: UTV test-encodes HEIC/AVIF and registers them read-only when the encoder is missing, and never ships x265 (1.4). Writer changes must keep that.
+- **Generated sources**: `about_utv.cpp` is generated in the build tree (#198). Upstream edits to `generate_about_rv.py` or a committed about file have to be redone in UTV's generator.
+- **Submodules**: `src/pub`, `src/lib/files/WFObj` and `src/lib/geometry/twkpaint-src` point at the OpenUTV forks (`OpenUTV/openrv-pub`, `openrv-WFObj`, `openrv-annotation`). **Never cherry-pick an upstream submodule pointer bump.** Port the change into the fork first, then bump UTV to the fork's commit. Check what UTV still uses: for example, UTV's `MuMathLinear` still needs pub's bundled Eigen, which upstream removed only after moving `MuMathLinear` to Imath (OpenRV #1399).
+- **Naming and branding**: user-visible strings, settings names and paths are UTV's, not RV's. Don't reintroduce "RV" names.
+- **Qt**: UTV is on Qt 6.11. Upstream code written for older Qt may have UTV equivalents already.
+
+### 4.5 Porting Mechanics
+
+- **One PR per area** (Vulkan, annotation, FFmpeg, audio, ...), not one PR per commit and not one PR for the whole batch.
+- **Keep the original author**: `git cherry-pick -x <sha>` keeps the author and adds `(cherry picked from commit <sha>)`. Keep the author's `Signed-off-by`. Every commit is re-signed by the committer (`git commit -S`). The original GPG signature can't survive.
+- **Reword the subject**: upstream `(#NNNN)` becomes `(OpenRV #NNNN)` so GitHub doesn't link it to an unrelated UTV PR or issue. Commitlint caps subjects at **100 characters**; shorten the description if the reword goes over.
+- **Strip AI attribution from upstream messages.** Some upstream commits contain `Generated with [Claude Code]` lines or `Co-authored-by: Claude ...` trailers. New UTV commits, PRs, issues and notes must not carry these. Some older commits on `main` do; leave them, because `main` is never rewritten. Delete them while rewording (`git commit --amend -S`). Keep human `Co-authored-by` trailers. Before pushing, this must print nothing:
+
+  ```bash
+  git log origin/main..HEAD --format=%B | grep -iE 'generated with \[claude|co-authored-by: claude'
+  ```
+
+- **Port with changes**: still start from `cherry-pick -x`. Resolve the conflicts, then add a paragraph to the message beginning `UTV:` that says what was adapted and why. If the UTV form is a rewrite rather than an adaptation, write it as a UTV commit with `Based on OpenRV <sha> (OpenRV #NNNN) by <author>.` in the body and a `Co-authored-by:` trailer for the original author.
+- **Build and test** on the platforms the change touches before opening the PR. `branch-build.yml` builds all three on every push.
+- **Never name or attach client media** in port PRs, issues or commits.
+
+### 4.6 Landing and Bookkeeping
+
+- Land port PRs like every UTV PR: rebase on `main`, re-sign every commit, push the branch, wait for "PR Checks" on the new head, then fast-forward `main` (`git push --no-follow-tags origin HEAD:main`). **Never** use `gh pr merge --rebase` or `--squash` for ports: rebase-merge drops the signatures and squash loses the per-commit authors. Landing one PR moves `main`, so rebase the next one again.
+- Record each verdict in the watch issue (or a comment on it), with the PR that ports it.
+- When the batch is triaged, set `.github/openrv-reviewed` to the last upstream commit you triaged, in a `chore: mark OpenRV reviewed up to <sha8>` commit. Commits still marked "Needs decision" stay listed in the issue so they aren't lost.
