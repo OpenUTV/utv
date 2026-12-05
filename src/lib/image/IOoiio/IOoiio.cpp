@@ -6,15 +6,18 @@
 //******************************************************************************
 #include <OpenImageIO/imageio.h>
 #include <IOoiio/IOoiio.h>
+#include <TwkFB/Attribute.h>
 #include <TwkFB/Exception.h>
 #include <TwkFB/Operations.h>
 #include <TwkUtil/ByteSwap.h>
 #include <TwkUtil/File.h>
 #include <half.h>
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <set>
 #include <string>
@@ -150,9 +153,11 @@ namespace TwkFB
         addType("inta", "SGI image", rw("inta"), codecs);
         addType("int", "SGI image", rw("int"), codecs);
         addType("pnm", "PNM", rw("pnm"), codecs);
-        addType("pbm", "Portable Network Graphics", rw("pbm"), codecs);
-        addType("pgm", "Portable Network Graphics", rw("pgm"), codecs);
-        addType("ppm", "Portable Network Grapics", rw("ppm"), codecs);
+        // Read-only: OIIO picks the PNM variant from the channel count, not the
+        // extension, so it would write RGB (.ppm) data into .pbm/.pgm files.
+        addType("pbm", "Portable Bitmap", r, codecs);
+        addType("pgm", "Portable Graymap", r, codecs);
+        addType("ppm", "Portable Pixmap", rw("ppm"), codecs);
         addType("fits", "FITS", rw("fits"), codecs);
         addType("iff", "IFF", rw("iff"), codecs);
         addType("dds", "Direct Draw Surface", rw("dds"), codecs);
@@ -567,7 +572,9 @@ namespace TwkFB
         }
 
         //
-        //  Convert packed or unsupported types to standard formats
+        //  Convert packed or unsupported types to standard formats. Packed
+        //  10-bit RGB goes to 16-bit: it keeps all 10 bits, and copyConvert
+        //  to UCHAR keeps only the low 8 bits of each 10-bit value.
         //
         switch (outfb->dataType())
         {
@@ -578,6 +585,15 @@ namespace TwkFB
         case FrameBuffer::FLOAT:
         case FrameBuffer::DOUBLE:
             break;
+        case FrameBuffer::PACKED_R10_G10_B10_X2:
+        case FrameBuffer::PACKED_X2_B10_G10_R10:
+        {
+            const FrameBuffer* fb = outfb;
+            outfb = copyConvert(outfb, FrameBuffer::USHORT);
+            if (fb != &img)
+                delete fb;
+            break;
+        }
         default:
         {
             const FrameBuffer* fb = outfb;
@@ -589,8 +605,9 @@ namespace TwkFB
         }
 
         //
-        //  Handle orientation: NATURAL (bottom-left origin) needs vertical flip;
-        //  TOPRIGHT / BOTTOMRIGHT needs horizontal flop.
+        //  Handle orientation: bottom-origin images (NATURAL, BOTTOMRIGHT)
+        //  need a vertical flip; right-origin ones (TOPRIGHT, BOTTOMRIGHT)
+        //  need a horizontal flop.
         //
         bool needflip = false;
         bool needflop = false;
@@ -601,7 +618,10 @@ namespace TwkFB
             needflip = true;
             break;
         case FrameBuffer::TOPRIGHT:
+            needflop = true;
+            break;
         case FrameBuffer::BOTTOMRIGHT:
+            needflip = true;
             needflop = true;
             break;
         default:
@@ -675,12 +695,16 @@ namespace TwkFB
         //
         //  pnm:  emits PFM (bottom-to-top float) for any floating point spec
         //        regardless of extension, so store integer samples for
-        //        .ppm/.pgm/.pbm/.pnm.
+        //        .ppm/.pnm. It also flips the rows for PFM whenever the
+        //        in-memory data is FLOAT, even when the file isn't PFM, so
+        //        turn that off (pnm:pfmflip, OIIO 2.6+; older versions
+        //        never flip).
         //  fits: writes BITPIX=-32 for HALF but still writes 16-bit samples,
         //        producing a truncated file, so promote HALF to FLOAT.
         //
         TypeDesc fileFormat = format;
-        if (Strutil::iequals(out->format_name(), "pnm") && format.is_floating_point())
+        const bool pnmIntegerFromFloat = Strutil::iequals(out->format_name(), "pnm") && format.is_floating_point();
+        if (pnmIntegerFromFloat)
         {
             fileFormat = TypeDesc::UINT16;
         }
@@ -694,6 +718,32 @@ namespace TwkFB
         if (hasChannelNames)
         {
             spec.channelnames.assign(outfb->channelNames().begin(), outfb->channelNames().begin() + nchannels);
+
+            // ImageSpec guesses the alpha channel from the channel count; use the actual "A" channel instead.
+            const auto alphaName = std::find(spec.channelnames.begin(), spec.channelnames.end(), "A");
+            spec.alpha_channel =
+                alphaName == spec.channelnames.end() ? -1 : static_cast<int>(std::distance(spec.channelnames.begin(), alphaName));
+        }
+
+        //
+        //  OIIO assumes associated (premultiplied) alpha and un-premultiplies
+        //  for formats that store it straight. Say so when the image already
+        //  is straight, or it would be un-premultiplied twice. Read the
+        //  original image: the conversions above drop attributes. The prefix
+        //  match also accepts IOtiff's historical "Unpremultipled" spelling.
+        //
+        if (spec.alpha_channel >= 0)
+        {
+            const auto* alphaType = dynamic_cast<const TypedFBAttribute<string>*>(img.findAttribute("AlphaType"));
+            if (alphaType && alphaType->value().rfind("Unpremult", 0) == 0)
+            {
+                spec.attribute("oiio:UnassociatedAlpha", 1);
+            }
+        }
+
+        if (pnmIntegerFromFloat)
+        {
+            spec.attribute("pnm:pfmflip", 0);
         }
 
         if (request.pixelAspect != 1.0f && request.pixelAspect != 0.0f)
