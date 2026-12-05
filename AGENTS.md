@@ -183,7 +183,7 @@ All contributions to OpenUTV must follow the **Conventional Commits** specificat
 
 ### 3.2 Automated Workflows Overview
 
-The CI/CD pipeline consists of 7 modular workflows:
+The main CI/CD workflows:
 
 1. **`pr-checks.yml`** (Pull Requests):
    - Validates PR title and every commit message against Conventional Commits.
@@ -208,8 +208,8 @@ The CI/CD pipeline consists of 7 modular workflows:
    - Windows has no package-manager packages: `install.ps1` (`irm https://openutv.com/install.ps1 | iex`) installs UTV and the OpenUTVDeps MSI it needs, and the release zip plus the MSI is the manual install. The winget, Scoop and Chocolatey packages were removed; don't add them back without the maintainers deciding to.
 6. **`codeql.yml`**:
    - Weekly scheduled CodeQL security scanning for C++ and Python vulnerabilities.
-7. **`dependabot-auto-merge.yml`**:
-   - Automatically reviews and merges patch-level dependency updates.
+
+Dependabot PRs (`.github/dependabot.yml`) are reviewed and landed by hand, with the same signed fast-forward as every other PR.
 
 ### 3.3 Triggering a Production Release
 
