@@ -1,6 +1,6 @@
 cask "utv" do
-  version "2026.16" # This will be automatically updated by GitHub Actions
-  sha256 "657b23322db49bfcbf0f50d52099dd70632755a19d5643daa390aa3c4131ca7a"
+  version "2026.17" # This will be automatically updated by GitHub Actions
+  sha256 "401ade4f52afb53b70a2403fd843fad329609f79c114dae4c2c74c21db70cca3"
 
   url "https://github.com/OpenUTV/utv/releases/download/#{version}/UTV-#{version}-macOS-arm64.zip"
   name "UTV"
